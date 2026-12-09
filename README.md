@@ -1,34 +1,46 @@
-# OpenUsage for Windows
+<p align="center">
+  <img src="branding/quotaquack-icon-512.png" alt="QuotaQuack icon: a yellow duck with a usage meter on a charcoal tile" width="128" height="128">
+</p>
 
-**See how much of your AI coding subscriptions you've used — at a glance, right from the Windows system tray. No digging through dashboards.**
+# QuotaQuack
 
-[![Latest release](https://img.shields.io/github/v/release/mesomya/openusage-windows?label=Download&color=2ea44f)](https://github.com/mesomya/openusage-windows/releases/latest)
+**Get your quotas in a row.** QuotaQuack helps you keep track of your AI usage and limits at a glance, right from the Windows system tray, so you can spend less time checking allowances and more time getting things done.
+
+[![Latest release](https://img.shields.io/github/v/release/quack79/openusage-windows?label=Download&color=2ea44f)](https://github.com/quack79/openusage-windows/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
 
-> ### 🪟 A Windows port of [OpenUsage](https://github.com/robinebers/openusage) by [Robin Ebers](https://github.com/robinebers)
+> ### 🦆 An unofficial Windows fork of [OpenUsage](https://github.com/robinebers/openusage) by [Robin Ebers](https://github.com/robinebers)
 >
-> [**OpenUsage**](https://github.com/robinebers/openusage) is a macOS menu-bar app that tracks your AI coding‑subscription usage. **This project is an unofficial, community‑built port of it to Windows** — it brings that same app to the Windows **system tray**, keeping the UI, UX, and every provider identical, and changing only what is fundamentally different between macOS and Windows.
+> [**OpenUsage**](https://github.com/robinebers/openusage) is a macOS menu-bar app that tracks your AI coding‑subscription usage. **QuotaQuack is an unofficial, community‑built fork of it for Windows** — it brings that app to the Windows **system tray**, keeping the UI, UX, and providers, and changing what is different between macOS and Windows.
 >
-> **All of the original design, the providers, the plugin system, and the idea are Robin Ebers' work** ([github.com/robinebers/openusage](https://github.com/robinebers/openusage)) — this repository only contains the changes needed to make it run on Windows. It is not affiliated with or endorsed by the original project.
-
-![OpenUsage on Windows](screenshot.png)
+> **The original design, the providers, the plugin system, and the idea are Robin Ebers' work** ([github.com/robinebers/openusage](https://github.com/robinebers/openusage)). QuotaQuack is not affiliated with, endorsed by, or supported by the OpenUsage project. It uses its own name and logo, as the upstream [trademark policy](https://github.com/robinebers/openusage/blob/main/TRADEMARK.md) asks of forks.
+>
+> This fork was previously published as "OpenUsage for Windows". See [Upgrading from OpenUsage for Windows](#upgrading-from-openusage-for-windows).
 
 ## ⬇ Download & install
 
-[**Download the latest release**](https://github.com/mesomya/openusage-windows/releases/latest) — Windows 10 / 11, 64‑bit.
+[**Download the latest release**](https://github.com/quack79/openusage-windows/releases/latest) — Windows 10 / 11, 64‑bit.
 
-1. Grab **`OpenUsage_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/mesomya/openusage-windows/releases/latest) and run it.
+1. Grab **`QuotaQuack_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/quack79/openusage-windows/releases/latest) and run it.
 2. Windows SmartScreen may warn that the publisher is unverified (the installer isn't code‑signed) — click **More info → Run anyway**.
 3. The app lands in your **system tray** (bottom‑right, by the clock — click the `^` to find it the first time, then drag it onto the taskbar to pin it).
 4. Press **Ctrl + Shift + U** anywhere, or click the tray icon, to open the panel.
 
 The app **auto‑updates** itself, and can **start on login** (Settings → *Start on login*). Windows 11 already has the WebView2 runtime it needs; on Windows 10 the installer pulls it in if it's missing.
 
+### Upgrading from OpenUsage for Windows
+
+QuotaQuack installs as a new app next to the old one (new name, new install folder, new app ID `com.quack79.quotaquack`). On its first start it copies your old settings, provider order, cached usage and plugin data from `%APPDATA%\com.mesomya.openusage` into its own folder, so nothing needs setting up again. The old folder is left untouched.
+
+- If *Start on login* was on, QuotaQuack takes it over and removes the old OpenUsage start‑up entry, so only one app starts.
+- A proxy config in `~/.openusage/config.json` is still read until you create `~/.quotaquack/config.json`.
+- Once QuotaQuack works, uninstall **OpenUsage** from *Settings → Apps*. You can then delete `%APPDATA%\com.mesomya.openusage` if you like.
+
 ## What it does
 
-OpenUsage lives in your system tray and shows how much of your AI coding subscriptions you've used — progress bars, badges, and clear labels. No mental math required.
+QuotaQuack lives in your system tray and shows how much of your AI coding subscriptions you've used — progress bars, badges, and clear labels. No mental math required.
 
 - **One glance.** All your AI tools in one panel.
 - **Always up‑to‑date.** Refreshes automatically on a schedule you pick, even while the panel is closed.
@@ -79,9 +91,11 @@ App Nap handling, the macOS activation policy, and other macOS‑only code are c
 
 ## Credits & acknowledgements
 
-This is an unofficial Windows port of **[OpenUsage](https://github.com/robinebers/openusage)** by **[Robin Ebers](https://github.com/robinebers)**. The design, the provider integrations, the plugin system, and the entire concept come from the original macOS project — full credit and thanks to Robin and the upstream contributors. This repository only holds the changes needed to run that work on Windows.
+QuotaQuack is an unofficial Windows fork of **[OpenUsage](https://github.com/robinebers/openusage)** by **[Robin Ebers](https://github.com/robinebers)**. The design, the provider integrations, the plugin system, and the entire concept come from the original macOS project — full credit and thanks to Robin and the upstream contributors.
 
-"OpenUsage" is the upstream project's name and brand, used here only to describe what this is. This is a personal/community build, shared as‑is — not officially affiliated with, endorsed by, or supported by the upstream project.
+"OpenUsage" and its logo are the upstream project's name and brand. They are used here only to say where QuotaQuack comes from; QuotaQuack has its own name and duck logo (see [BRANDING.md](BRANDING.md)). This is a personal/community build, shared as‑is — not officially affiliated with, endorsed by, or supported by the upstream project.
+
+Some internal names still say `openusage` because they are part of the plugin API or of data that existing installs already have, for example the `globalThis.__openusage_plugin` plugin entry point and the `OpenUsage-copilot` credential name.
 
 ## License
 
@@ -124,7 +138,7 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1   # Rust tes
 Generate an updater key pair once and keep the private key secret:
 
 ```powershell
-npm run tauri signer generate -- -w openusage.key
+npm run tauri signer generate -- -w quotaquack.key
 ```
 
 Put the public key in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`) and add the private key as the `TAURI_SIGNING_PRIVATE_KEY` GitHub Actions secret (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Pushing a `vX.Y.Z` tag then builds, signs, and publishes a release via `.github/workflows/publish.yml`.

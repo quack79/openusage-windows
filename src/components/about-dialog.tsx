@@ -87,11 +87,11 @@ export function AboutDialog({ version, onClose }: AboutDialogProps) {
       <div className="bg-card rounded-lg border shadow-xl p-6 max-w-xs w-full mx-4 text-center animate-in fade-in zoom-in-95 duration-200">
         <img
           src="/icon.png"
-          alt="OpenUsage"
+          alt="QuotaQuack"
           className="w-16 h-16 mx-auto mb-3 rounded-xl"
         />
 
-        <h2 className="text-xl font-semibold mb-1">OpenUsage</h2>
+        <h2 className="text-xl font-semibold mb-1">QuotaQuack</h2>
 
         <div className="flex flex-col items-center gap-2 mb-4">
           <span className="inline-block text-xs text-muted-foreground bg-muted px-2 py-0.5 rounded-full">
@@ -110,9 +110,16 @@ export function AboutDialog({ version, onClose }: AboutDialogProps) {
         <div className="text-sm text-muted-foreground space-y-1">
           <p>
             Open source on{" "}
-            <ExternalLink href="https://github.com/mesomya/openusage-windows">
+            <ExternalLink href="https://github.com/quack79/openusage-windows">
               GitHub
             </ExternalLink>
+          </p>
+          <p className="text-xs">
+            An unofficial fork of{" "}
+            <ExternalLink href="https://github.com/robinebers/openusage">
+              OpenUsage
+            </ExternalLink>{" "}
+            by Robin Ebers. Not affiliated with or endorsed by the OpenUsage project.
           </p>
         </div>
       </div>

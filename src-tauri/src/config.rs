@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-/// Proxy configuration loaded from ~/.openusage/config.json
+/// Proxy configuration loaded from ~/.quotaquack/config.json (or the legacy ~/.openusage/config.json)
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProxyConfig {
     pub enabled: bool,
@@ -32,9 +32,20 @@ pub fn get_resolved_proxy() -> Option<&'static ResolvedProxy> {
     RESOLVED_PROXY.get_or_init(|| load_and_resolve_proxy()).as_ref()
 }
 
-/// Config file path: ~/.openusage/config.json
+/// Config file path: ~/.quotaquack/config.json, falling back to the
+/// pre-rebrand ~/.openusage/config.json when only that one exists.
 fn config_path() -> Option<PathBuf> {
-    dirs::home_dir().map(|home| home.join(".openusage").join("config.json"))
+    dirs::home_dir().map(|home| resolve_config_path(&home))
+}
+
+fn resolve_config_path(home: &std::path::Path) -> PathBuf {
+    let current = home.join(".quotaquack").join("config.json");
+    let legacy = home.join(".openusage").join("config.json");
+    if !current.exists() && legacy.exists() {
+        legacy
+    } else {
+        current
+    }
 }
 
 /// Loads config from disk, resolves proxy, logs result.
@@ -98,6 +109,52 @@ pub fn redact_proxy_url(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_home(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let home = std::env::temp_dir().join(format!("quotaquack-config-{}-{}", label, nanos));
+        std::fs::create_dir_all(&home).expect("create temp home");
+        home
+    }
+
+    #[test]
+    fn config_path_prefers_quotaquack_dir() {
+        let home = temp_home("prefer");
+        for dir in [".quotaquack", ".openusage"] {
+            std::fs::create_dir_all(home.join(dir)).unwrap();
+            std::fs::write(home.join(dir).join("config.json"), "{}").unwrap();
+        }
+        assert_eq!(
+            resolve_config_path(&home),
+            home.join(".quotaquack").join("config.json")
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn config_path_falls_back_to_legacy_openusage_dir() {
+        let home = temp_home("legacy");
+        std::fs::create_dir_all(home.join(".openusage")).unwrap();
+        std::fs::write(home.join(".openusage").join("config.json"), "{}").unwrap();
+        assert_eq!(
+            resolve_config_path(&home),
+            home.join(".openusage").join("config.json")
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn config_path_defaults_to_quotaquack_dir() {
+        let home = temp_home("default");
+        assert_eq!(
+            resolve_config_path(&home),
+            home.join(".quotaquack").join("config.json")
+        );
+        let _ = std::fs::remove_dir_all(home);
+    }
 
     #[test]
     fn redact_proxy_url_with_credentials() {
