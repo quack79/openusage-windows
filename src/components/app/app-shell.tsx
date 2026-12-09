@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
 import { LogicalPosition } from "@tauri-apps/api/dpi"
 import { useShallow } from "zustand/react/shallow"
@@ -106,25 +107,41 @@ export function AppShell({
       return
     }
 
+    // Tell the backend a drag is in progress so it stops re-placing the panel on
+    // resize; on drag end it clamps the panel into the visible work area and
+    // remembers the spot for the next open.
+    void invoke("set_panel_dragging", { dragging: true }).catch(() => {})
+
     let rafId: number | null = null
     let lastCx = startCx
     let lastCy = startCy
+    let moved = false
     const applyMove = () => {
       rafId = null
       const x = originX + (lastCx - startCx)
       const y = originY + (lastCy - startCy)
-      void appWindow.setPosition(new LogicalPosition(x, y)).catch(() => {})
+      return appWindow.setPosition(new LogicalPosition(x, y)).catch(() => {})
     }
     const onMove = (ev: MouseEvent) => {
       lastCx = ev.screenX
       lastCy = ev.screenY
+      moved = true
       if (rafId == null) rafId = requestAnimationFrame(applyMove)
     }
     const cleanup = () => {
-      if (rafId != null) cancelAnimationFrame(rafId)
       window.removeEventListener("mousemove", onMove)
       window.removeEventListener("mouseup", cleanup)
       dragCleanupRef.current = null
+      // Flush the final pointer position before the backend clamps + saves it.
+      let finalMove: Promise<unknown> = Promise.resolve()
+      if (rafId != null) {
+        cancelAnimationFrame(rafId)
+        finalMove = applyMove()
+      }
+      // A plain click (no movement) must not pin the panel to a saved spot.
+      void finalMove
+        .then(() => invoke("set_panel_dragging", { dragging: false, save: moved }))
+        .catch(() => {})
     }
     dragCleanupRef.current?.()
     dragCleanupRef.current = cleanup
@@ -148,7 +165,14 @@ export function AppShell({
             onMouseDown={handlePanelDragStart}
             className="flex h-8 w-full shrink-0 items-center gap-2 px-2"
           >
-            <div aria-hidden="true" title="Drag to move" className="flex flex-1 h-full cursor-grab items-center justify-center active:cursor-grabbing">
+            <div
+              aria-hidden="true"
+              title="Drag to move · double-click to snap back to the tray"
+              onDoubleClick={() => {
+                void invoke("reset_panel_position").catch(() => {})
+              }}
+              className="flex flex-1 h-full cursor-grab items-center justify-center active:cursor-grabbing"
+            >
               <div className="pointer-events-none h-1 w-8 rounded-full bg-border" />
             </div>
             <WindowControls />

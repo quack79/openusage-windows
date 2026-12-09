@@ -332,6 +332,16 @@ fn hide_panel(app_handle: tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn set_panel_dragging(app_handle: tauri::AppHandle, dragging: bool, save: Option<bool>) {
+    panel::set_dragging(&app_handle, dragging, save.unwrap_or(false));
+}
+
+#[tauri::command]
+fn reset_panel_position(app_handle: tauri::AppHandle) {
+    panel::reset_position(&app_handle);
+}
+
+#[tauri::command]
 fn open_devtools(#[allow(unused)] app_handle: tauri::AppHandle) {
     #[cfg(debug_assertions)]
     {
@@ -735,6 +745,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             init_panel,
             hide_panel,
+            set_panel_dragging,
+            reset_panel_position,
             open_devtools,
             start_probe_batch,
             list_plugins,

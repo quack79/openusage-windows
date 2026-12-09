@@ -5,12 +5,14 @@
 //!   float above the menu bar without activating the app or stealing focus.
 //! - **Windows & Linux** have no `NSPanel` equivalent, so the panel is a regular
 //!   borderless, transparent, always-on-top `WebviewWindow` that we position
-//!   next to the tray icon and hide when it loses focus.
+//!   next to the tray icon (inside the monitor's work area, so never under the
+//!   taskbar) and hide when it loses focus. The user can drag it elsewhere; that
+//!   spot is saved in `settings.json` and restored on the next open.
 //!
 //! Both implementations expose the same API, so `tray.rs` and `lib.rs` never
 //! need platform `cfg`s:
 //!   `init`, `show_panel`, `hide_panel`, `toggle_panel`, `handle_tray_click`,
-//!   `position_panel_at_tray_icon`.
+//!   `set_dragging`, `reset_position`.
 
 #[cfg(target_os = "macos")]
 pub use mac::*;
@@ -333,6 +335,204 @@ mod mac {
 
         set_panel_top_left_immediately(&window, app_handle, panel_x, panel_y, primary_logical_h);
     }
+
+    /// The NSPanel is anchored under the menu bar and can't be dragged.
+    pub fn set_dragging(_app_handle: &AppHandle, _dragging: bool, _save: bool) {}
+
+    /// No saved position on macOS; nothing to reset.
+    pub fn reset_position(_app_handle: &AppHandle) {}
+}
+
+// ---------------------------------------------------------------------------
+// Pure placement geometry (physical pixels), shared by the Windows/Linux panel
+// and covered by unit tests on every platform.
+// ---------------------------------------------------------------------------
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+mod geom {
+    /// Axis-aligned rectangle in physical (desktop) pixels.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct Rect {
+        pub x: f64,
+        pub y: f64,
+        pub w: f64,
+        pub h: f64,
+    }
+
+    impl Rect {
+        pub fn new(x: f64, y: f64, w: f64, h: f64) -> Self {
+            Self { x, y, w, h }
+        }
+        pub fn right(&self) -> f64 {
+            self.x + self.w
+        }
+        pub fn bottom(&self) -> f64 {
+            self.y + self.h
+        }
+        pub fn center(&self) -> (f64, f64) {
+            (self.x + self.w / 2.0, self.y + self.h / 2.0)
+        }
+        pub fn contains(&self, px: f64, py: f64) -> bool {
+            px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+        }
+        pub fn intersection_area(&self, other: &Rect) -> f64 {
+            let w = self.right().min(other.right()) - self.x.max(other.x);
+            let h = self.bottom().min(other.bottom()) - self.y.max(other.y);
+            if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+        }
+    }
+
+    /// Clamp a `w`×`h` window whose top-left is (`x`, `y`) so it lies fully
+    /// inside `area`. If the window is larger than the area, its top-left edge
+    /// wins so the drag handle at the top stays reachable.
+    pub fn clamp_into(x: f64, y: f64, w: f64, h: f64, area: Rect) -> (f64, f64) {
+        (
+            x.min(area.right() - w).max(area.x),
+            y.min(area.bottom() - h).max(area.y),
+        )
+    }
+
+    /// Default placement next to the tray icon, opening away from whichever
+    /// screen edge the taskbar sits on, then clamped into the work area.
+    ///
+    /// The taskbar edge is inferred from where the icon lies relative to the
+    /// monitor's work area (the area *excluding* the taskbar). An icon inside
+    /// the work area (auto-hide taskbar, overflow flyout) opens above the icon,
+    /// or below it when there is no room above.
+    pub fn place_near_tray(icon: Rect, w: f64, h: f64, work: Rect, gap: f64) -> (f64, f64) {
+        let (cx, cy) = icon.center();
+        let (x, y) = if cy >= work.bottom() {
+            // Taskbar at the bottom (the Windows default).
+            (cx - w / 2.0, icon.y.min(work.bottom()) - gap - h)
+        } else if cy < work.y {
+            // Taskbar at the top.
+            (cx - w / 2.0, icon.bottom().max(work.y) + gap)
+        } else if cx < work.x {
+            // Taskbar on the left.
+            (icon.right().max(work.x) + gap, cy - h / 2.0)
+        } else if cx >= work.right() {
+            // Taskbar on the right.
+            (icon.x.min(work.right()) - gap - w, cy - h / 2.0)
+        } else {
+            let above = icon.y - gap - h;
+            if above >= work.y {
+                (cx - w / 2.0, above)
+            } else {
+                (cx - w / 2.0, icon.bottom() + gap)
+            }
+        };
+        clamp_into(x, y, w, h, work)
+    }
+
+    /// The area the window overlaps most, or `None` when it overlaps none of
+    /// them (e.g. a saved position on a monitor that has since been unplugged).
+    pub fn best_area(window: Rect, areas: &[Rect]) -> Option<Rect> {
+        areas
+            .iter()
+            .map(|a| (a, window.intersection_area(a)))
+            .filter(|(_, overlap)| *overlap > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(a, _)| *a)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // 1920x1080 monitor with a 48px bottom taskbar.
+        const MON: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0 };
+        const WORK_BOTTOM: Rect = Rect { x: 0.0, y: 0.0, w: 1920.0, h: 1032.0 };
+
+        fn inside(x: f64, y: f64, w: f64, h: f64, area: Rect) -> bool {
+            x >= area.x && y >= area.y && x + w <= area.right() && y + h <= area.bottom()
+        }
+
+        #[test]
+        fn bottom_taskbar_opens_above_with_gap() {
+            let icon = Rect::new(1700.0, 1040.0, 32.0, 32.0);
+            let (x, y) = place_near_tray(icon, 400.0, 600.0, WORK_BOTTOM, 8.0);
+            assert_eq!(y, 1032.0 - 8.0 - 600.0);
+            assert_eq!(x, 1716.0 - 200.0);
+            assert!(inside(x, y, 400.0, 600.0, WORK_BOTTOM));
+        }
+
+        #[test]
+        fn tall_window_never_covers_taskbar() {
+            // The panel grows to 80% of the monitor after it is first shown.
+            let icon = Rect::new(1880.0, 1040.0, 32.0, 32.0);
+            let (x, y) = place_near_tray(icon, 400.0, 1000.0, WORK_BOTTOM, 8.0);
+            assert!(inside(x, y, 400.0, 1000.0, WORK_BOTTOM), "({x},{y})");
+            assert_eq!(x, 1920.0 - 400.0); // clamped against the right edge
+        }
+
+        #[test]
+        fn top_taskbar_opens_below() {
+            let work = Rect::new(0.0, 48.0, 1920.0, 1032.0);
+            let icon = Rect::new(1700.0, 8.0, 32.0, 32.0);
+            let (_, y) = place_near_tray(icon, 400.0, 600.0, work, 8.0);
+            assert_eq!(y, 48.0 + 8.0);
+        }
+
+        #[test]
+        fn left_taskbar_opens_to_the_right() {
+            let work = Rect::new(64.0, 0.0, 1856.0, 1080.0);
+            let icon = Rect::new(16.0, 1000.0, 32.0, 32.0);
+            let (x, y) = place_near_tray(icon, 400.0, 600.0, work, 8.0);
+            assert_eq!(x, 64.0 + 8.0);
+            assert!(inside(x, y, 400.0, 600.0, work));
+        }
+
+        #[test]
+        fn right_taskbar_opens_to_the_left() {
+            let work = Rect::new(0.0, 0.0, 1856.0, 1080.0);
+            let icon = Rect::new(1872.0, 1000.0, 32.0, 32.0);
+            let (x, y) = place_near_tray(icon, 400.0, 600.0, work, 8.0);
+            assert_eq!(x, 1856.0 - 8.0 - 400.0);
+            assert!(inside(x, y, 400.0, 600.0, work));
+        }
+
+        #[test]
+        fn auto_hide_taskbar_opens_above_icon() {
+            let icon = Rect::new(1700.0, 1040.0, 32.0, 32.0);
+            let (_, y) = place_near_tray(icon, 400.0, 600.0, MON, 8.0);
+            assert_eq!(y, 1040.0 - 8.0 - 600.0);
+        }
+
+        #[test]
+        fn secondary_monitor_with_negative_origin_and_high_dpi() {
+            // 4K monitor at 200% to the left of the primary.
+            let work = Rect::new(-3840.0, 0.0, 3840.0, 2064.0);
+            let icon = Rect::new(-200.0, 2080.0, 48.0, 48.0);
+            let (w, h) = (800.0, 1600.0);
+            let (x, y) = place_near_tray(icon, w, h, work, 16.0);
+            assert!(inside(x, y, w, h, work), "({x},{y})");
+            assert_eq!(y, 2064.0 - 16.0 - h);
+        }
+
+        #[test]
+        fn clamp_pins_top_left_when_larger_than_area() {
+            let (x, y) = clamp_into(500.0, 500.0, 2000.0, 1200.0, WORK_BOTTOM);
+            assert_eq!((x, y), (0.0, 0.0));
+        }
+
+        #[test]
+        fn clamp_pulls_partly_offscreen_window_back() {
+            let (x, y) = clamp_into(1700.0, 900.0, 400.0, 600.0, WORK_BOTTOM);
+            assert_eq!((x, y), (1520.0, 432.0));
+        }
+
+        #[test]
+        fn best_area_picks_largest_overlap() {
+            let left = Rect::new(-1920.0, 0.0, 1920.0, 1040.0);
+            let window = Rect::new(-100.0, 100.0, 400.0, 600.0);
+            assert_eq!(best_area(window, &[left, WORK_BOTTOM]), Some(WORK_BOTTOM));
+        }
+
+        #[test]
+        fn best_area_none_when_monitor_is_gone() {
+            let window = Rect::new(-1500.0, 100.0, 400.0, 600.0);
+            assert_eq!(best_area(window, &[WORK_BOTTOM]), None);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -340,12 +540,31 @@ mod mac {
 // ---------------------------------------------------------------------------
 #[cfg(not(target_os = "macos"))]
 mod other {
+    use super::geom::{self, Rect};
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-    use tauri::{AppHandle, LogicalPosition, Manager, Position, Size};
+    use std::sync::Mutex;
+    use tauri::{AppHandle, Manager, Monitor, PhysicalPosition, Position, Size, WebviewWindow};
+    use tauri_plugin_store::StoreExt;
 
     static INITIALIZED: AtomicBool = AtomicBool::new(false);
     static VISIBLE: AtomicBool = AtomicBool::new(false);
     static LAST_AUTO_HIDE_MS: AtomicI64 = AtomicI64::new(0);
+    /// True while the user drags the panel by its handle. Placement is left
+    /// alone during a drag so it doesn't fight the pointer.
+    static DRAGGING: AtomicBool = AtomicBool::new(false);
+
+    /// How the panel is currently placed. Re-applied whenever the window
+    /// resizes: the frontend grows the window to fit its content *after* it is
+    /// shown, so a placement computed for the old height would push the bottom
+    /// under the taskbar.
+    #[derive(Clone, Copy, Debug)]
+    enum Anchor {
+        /// Default: next to the tray icon (physical rect).
+        Tray(Rect),
+        /// User-chosen (or saved) spot: keep it, only clamp into the work area.
+        Free,
+    }
+    static ANCHOR: Mutex<Option<Anchor>> = Mutex::new(None);
 
     /// When the panel is open and the user clicks the tray icon, the click first
     /// moves focus away from the panel — firing a blur that hides it — and only
@@ -353,8 +572,11 @@ mod other {
     /// now-hidden panel and immediately reopen it. Swallow tray clicks that land
     /// within this window after a focus-loss hide.
     const REOPEN_GUARD_MS: i64 = 350;
-    /// Gap in logical pixels between the tray icon and the panel.
+    /// Gap in logical pixels between the tray icon / taskbar and the panel.
     const PANEL_GAP: f64 = 8.0;
+    /// `settings.json` key holding the user's last dragged-to position, as
+    /// physical desktop pixels `{ "x": i32, "y": i32 }` (window top-left).
+    const POSITION_STORE_KEY: &str = "panelPosition";
 
     fn now_ms() -> i64 {
         // Monotonic clock for the reopen/drag guards: a backward wall-clock jump
@@ -366,30 +588,170 @@ mod other {
         EPOCH.get_or_init(Instant::now).elapsed().as_millis() as i64
     }
 
-    /// The window is fixed-size and non-resizable, so its logical size always
-    /// equals the configured size — read it straight from the embedded config.
-    fn panel_dims() -> (f64, f64) {
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
-            .expect("tauri.conf.json must be valid JSON");
-        let win = &conf["app"]["windows"][0];
-        (
-            win["width"].as_f64().unwrap_or(400.0),
-            win["height"].as_f64().unwrap_or(500.0),
+    fn set_anchor(anchor: Option<Anchor>) {
+        if let Ok(mut guard) = ANCHOR.lock() {
+            *guard = anchor;
+        }
+    }
+
+    fn anchor() -> Option<Anchor> {
+        ANCHOR.lock().ok().and_then(|g| *g)
+    }
+
+    /// Tray rects are physical pixels on Windows; treat both variants as such
+    /// (matches the previous behavior).
+    fn icon_rect(position: &Position, size: &Size) -> Rect {
+        let (x, y) = match position {
+            Position::Physical(p) => (p.x as f64, p.y as f64),
+            Position::Logical(p) => (p.x, p.y),
+        };
+        let (w, h) = match size {
+            Size::Physical(s) => (s.width as f64, s.height as f64),
+            Size::Logical(s) => (s.width, s.height),
+        };
+        Rect::new(x, y, w, h)
+    }
+
+    fn monitor_bounds(m: &Monitor) -> Rect {
+        Rect::new(
+            m.position().x as f64,
+            m.position().y as f64,
+            m.size().width as f64,
+            m.size().height as f64,
         )
     }
 
-    fn icon_xy(position: &Position) -> (f64, f64) {
+    fn monitor_work_area(m: &Monitor) -> Rect {
+        let wa = m.work_area();
+        let r = Rect::new(
+            wa.position.x as f64,
+            wa.position.y as f64,
+            wa.size.width as f64,
+            wa.size.height as f64,
+        );
+        // Guard against a platform reporting an empty work area.
+        if r.w > 0.0 && r.h > 0.0 { r } else { monitor_bounds(m) }
+    }
+
+    fn window_rect(window: &WebviewWindow) -> Option<Rect> {
+        let pos = window.outer_position().ok()?;
+        let size = window.outer_size().ok()?;
+        Some(Rect::new(
+            pos.x as f64,
+            pos.y as f64,
+            size.width as f64,
+            size.height as f64,
+        ))
+    }
+
+    fn load_saved_position(app_handle: &AppHandle) -> Option<(f64, f64)> {
+        let store = app_handle.store("settings.json").ok()?;
+        let value = store.get(POSITION_STORE_KEY)?;
+        let x = value.get("x")?.as_i64()?;
+        let y = value.get("y")?.as_i64()?;
+        Some((x as f64, y as f64))
+    }
+
+    fn write_saved_position(app_handle: &AppHandle, position: Option<(i32, i32)>) {
+        let Ok(store) = app_handle.store("settings.json") else {
+            return;
+        };
         match position {
-            Position::Physical(p) => (p.x as f64, p.y as f64),
-            Position::Logical(p) => (p.x, p.y),
+            Some((x, y)) => store.set(POSITION_STORE_KEY, serde_json::json!({ "x": x, "y": y })),
+            None => {
+                store.delete(POSITION_STORE_KEY);
+            }
+        }
+        if let Err(e) = store.save() {
+            log::warn!("panel: failed to save position: {}", e);
         }
     }
 
-    fn icon_wh(size: &Size) -> (f64, f64) {
-        match size {
-            Size::Physical(s) => (s.width as f64, s.height as f64),
-            Size::Logical(s) => (s.width, s.height),
+    /// Move the window to satisfy the current anchor, using its current size.
+    fn apply_anchor(window: &WebviewWindow) {
+        let Some(anchor) = anchor() else {
+            return;
+        };
+        let Some(current) = window_rect(window) else {
+            return;
+        };
+        let monitors = match window.available_monitors() {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("panel: failed to get monitors: {}", e);
+                return;
+            }
+        };
+
+        let target = match anchor {
+            Anchor::Tray(icon) => {
+                let (cx, cy) = icon.center();
+                let monitor = monitors
+                    .iter()
+                    .find(|m| monitor_bounds(m).contains(cx, cy))
+                    .cloned()
+                    .or_else(|| window.primary_monitor().ok().flatten());
+                let Some(monitor) = monitor else {
+                    log::warn!("panel: no monitor available");
+                    return;
+                };
+                geom::place_near_tray(
+                    icon,
+                    current.w,
+                    current.h,
+                    monitor_work_area(&monitor),
+                    PANEL_GAP * monitor.scale_factor(),
+                )
+            }
+            Anchor::Free => {
+                let areas: Vec<Rect> = monitors.iter().map(monitor_work_area).collect();
+                let area = geom::best_area(current, &areas)
+                    .or_else(|| window.primary_monitor().ok().flatten().map(|m| monitor_work_area(&m)));
+                let Some(area) = area else {
+                    return;
+                };
+                geom::clamp_into(current.x, current.y, current.w, current.h, area)
+            }
+        };
+
+        let (x, y) = (target.0.round() as i32, target.1.round() as i32);
+        if x != current.x as i32 || y != current.y as i32 {
+            if let Err(e) = window.set_position(PhysicalPosition::new(x, y)) {
+                log::warn!("panel: set_position failed: {}", e);
+            }
         }
+    }
+
+    /// Choose where to open the panel: the user's saved spot if it is still on
+    /// a connected monitor, otherwise next to the tray icon.
+    fn place_for_show(app_handle: &AppHandle, tray_icon: Option<Rect>) {
+        let Some(window) = app_handle.get_webview_window("main") else {
+            return;
+        };
+
+        if let Some((x, y)) = load_saved_position(app_handle) {
+            let on_screen = match (window.outer_size(), window.available_monitors()) {
+                (Ok(size), Ok(monitors)) => {
+                    let rect = Rect::new(x, y, size.width as f64, size.height as f64);
+                    let areas: Vec<Rect> = monitors.iter().map(monitor_work_area).collect();
+                    geom::best_area(rect, &areas).is_some()
+                }
+                _ => false,
+            };
+            if on_screen {
+                let _ = window.set_position(PhysicalPosition::new(x as i32, y as i32));
+                set_anchor(Some(Anchor::Free));
+                apply_anchor(&window);
+                return;
+            }
+            log::info!("panel: saved position is off-screen, using tray placement");
+        }
+
+        set_anchor(Some(match tray_icon {
+            Some(icon) => Anchor::Tray(icon),
+            None => Anchor::Free,
+        }));
+        apply_anchor(&window);
     }
 
     fn is_visible(app_handle: &AppHandle) -> bool {
@@ -409,23 +771,22 @@ mod other {
         }
     }
 
-    fn position_from_tray(app_handle: &AppHandle) {
+    fn tray_icon_rect(app_handle: &AppHandle) -> Option<Rect> {
         let Some(tray) = app_handle.tray_by_id("tray") else {
-            log::debug!("position_from_tray: tray icon not found");
-            return;
+            log::debug!("panel: tray icon not found");
+            return None;
         };
         match tray.rect() {
-            Ok(Some(rect)) => position_panel_at_tray_icon(app_handle, rect.position, rect.size),
-            Ok(None) => log::debug!("position_from_tray: tray rect not available yet"),
-            Err(e) => log::warn!("position_from_tray: failed to get tray rect: {}", e),
+            Ok(Some(rect)) => Some(icon_rect(&rect.position, &rect.size)),
+            Ok(None) => {
+                log::debug!("panel: tray rect not available yet");
+                None
+            }
+            Err(e) => {
+                log::warn!("panel: failed to get tray rect: {}", e);
+                None
+            }
         }
-    }
-
-    fn show_panel_at_tray(app_handle: &AppHandle, position: Position, size: Size) {
-        let _ = init(app_handle);
-        // Position before showing so the panel never flashes at its old location.
-        position_panel_at_tray_icon(app_handle, position, size);
-        show(app_handle);
     }
 
     pub fn init(app_handle: &AppHandle) -> tauri::Result<()> {
@@ -442,25 +803,34 @@ mod other {
         let _ = window.set_always_on_top(true);
         let _ = window.set_skip_taskbar(true);
 
-        // Dismiss when the user clicks away — the analog of NSPanel resign-key.
         let handle = app_handle.clone();
-        window.on_window_event(move |event| {
-            if let tauri::WindowEvent::Focused(false) = event {
+        let win = window.clone();
+        window.on_window_event(move |event| match event {
+            // Dismiss when the user clicks away — the analog of NSPanel resign-key.
+            tauri::WindowEvent::Focused(false) => {
                 if super::keep_window_open(&handle) {
                     return;
                 }
                 LAST_AUTO_HIDE_MS.store(now_ms(), Ordering::SeqCst);
                 hide_panel(&handle);
             }
+            // Content-driven resizes (and DPI changes) re-apply the placement so
+            // the panel always stays fully inside the work area.
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                if !DRAGGING.load(Ordering::SeqCst) {
+                    apply_anchor(&win);
+                }
+            }
+            _ => {}
         });
 
         Ok(())
     }
 
-    /// Show the panel (initializing if needed), positioned at the tray icon.
+    /// Show the panel (initializing if needed) at its saved spot or the tray.
     pub fn show_panel(app_handle: &AppHandle) {
         let _ = init(app_handle);
-        position_from_tray(app_handle);
+        place_for_show(app_handle, tray_icon_rect(app_handle));
         show(app_handle);
     }
 
@@ -470,6 +840,9 @@ mod other {
             let _ = window.hide();
         }
         VISIBLE.store(false, Ordering::SeqCst);
+        // A drag can't outlive the panel (and a lost mouseup must not leave
+        // placement disabled).
+        DRAGGING.store(false, Ordering::SeqCst);
     }
 
     /// Toggle panel visibility. Used by the global shortcut handler.
@@ -496,78 +869,42 @@ mod other {
             hide_panel(app_handle);
         } else {
             log::debug!("tray click: showing panel");
-            show_panel_at_tray(app_handle, position, size);
+            let _ = init(app_handle);
+            // Position before showing so the panel never flashes at its old location.
+            place_for_show(app_handle, Some(icon_rect(&position, &size)));
+            show(app_handle);
         }
     }
 
-    /// Position the panel relative to the tray icon. The Windows/Linux tray sits
-    /// at the bottom of the screen, so the panel opens upward from just above the
-    /// icon. Tauri windows use a top-left origin (no Y-flip, unlike NSPanel).
-    pub fn position_panel_at_tray_icon(
-        app_handle: &AppHandle,
-        icon_position: Position,
-        icon_size: Size,
-    ) {
+    /// Called by the frontend drag handle. While dragging, resize-driven
+    /// placement is paused. On drag end (`save` = the pointer actually moved)
+    /// the panel becomes free-floating, is clamped into the work area, and the
+    /// spot is remembered for the next time the panel opens.
+    pub fn set_dragging(app_handle: &AppHandle, dragging: bool, save: bool) {
+        DRAGGING.store(dragging, Ordering::SeqCst);
+        if dragging || !save {
+            return;
+        }
+        set_anchor(Some(Anchor::Free));
         let Some(window) = app_handle.get_webview_window("main") else {
             return;
         };
+        apply_anchor(&window);
+        match window.outer_position() {
+            Ok(pos) => write_saved_position(app_handle, Some((pos.x, pos.y))),
+            Err(e) => log::warn!("panel: failed to read position after drag: {}", e),
+        }
+    }
 
-        let (icon_phys_x, icon_phys_y) = icon_xy(&icon_position);
-        let (icon_phys_w, icon_phys_h) = icon_wh(&icon_size);
-
-        let monitors = match window.available_monitors() {
-            Ok(m) => m,
-            Err(e) => {
-                log::warn!("position_panel: failed to get monitors: {}", e);
-                return;
-            }
-        };
-
-        let icon_center_x = icon_phys_x + (icon_phys_w / 2.0);
-        let icon_center_y = icon_phys_y + (icon_phys_h / 2.0);
-
-        let monitor = monitors
-            .iter()
-            .find(|m| {
-                let o = m.position();
-                let s = m.size();
-                icon_center_x >= o.x as f64
-                    && icon_center_x < (o.x as f64 + s.width as f64)
-                    && icon_center_y >= o.y as f64
-                    && icon_center_y < (o.y as f64 + s.height as f64)
-            })
-            .cloned()
-            .or_else(|| window.primary_monitor().ok().flatten());
-
-        let Some(monitor) = monitor else {
-            log::warn!("position_panel: no monitor available");
+    /// Forget the saved position and snap back next to the tray icon.
+    pub fn reset_position(app_handle: &AppHandle) {
+        write_saved_position(app_handle, None);
+        let Some(window) = app_handle.get_webview_window("main") else {
             return;
         };
-
-        let scale = monitor.scale_factor();
-        let mon_phys_x = monitor.position().x as f64;
-        let mon_phys_y = monitor.position().y as f64;
-        let mon_logical_x = mon_phys_x / scale;
-        let mon_logical_y = mon_phys_y / scale;
-        let mon_logical_w = monitor.size().width as f64 / scale;
-        let mon_logical_h = monitor.size().height as f64 / scale;
-
-        let icon_logical_x = mon_logical_x + (icon_phys_x - mon_phys_x) / scale;
-        let icon_logical_y = mon_logical_y + (icon_phys_y - mon_phys_y) / scale;
-        let icon_logical_w = icon_phys_w / scale;
-
-        let (panel_w, panel_h) = panel_dims();
-        let icon_center_logical_x = icon_logical_x + (icon_logical_w / 2.0);
-
-        let mut x = icon_center_logical_x - (panel_w / 2.0);
-        let mut y = icon_logical_y - panel_h - PANEL_GAP;
-
-        // Clamp to the monitor so the panel never spills off-screen.
-        x = x.max(mon_logical_x).min(mon_logical_x + mon_logical_w - panel_w);
-        y = y.max(mon_logical_y).min(mon_logical_y + mon_logical_h - panel_h);
-
-        if let Err(e) = window.set_position(LogicalPosition::new(x, y)) {
-            log::warn!("position_panel: set_position failed: {}", e);
+        if let Some(icon) = tray_icon_rect(app_handle) {
+            set_anchor(Some(Anchor::Tray(icon)));
+            apply_anchor(&window);
         }
     }
 }

@@ -171,7 +171,10 @@ export function usePanel({
       try {
         const monitor = await currentMonitor()
         if (monitor) {
-          maxHeightPhysical = Math.floor(monitor.size.height * MAX_HEIGHT_FRACTION_OF_MONITOR)
+          // Size against the work area (screen minus taskbar), not the full
+          // monitor, so the panel always fits above/beside the taskbar.
+          const usableHeight = monitor.workArea?.size?.height || monitor.size.height
+          maxHeightPhysical = Math.floor(usableHeight * MAX_HEIGHT_FRACTION_OF_MONITOR)
           maxHeightLogical = Math.floor(maxHeightPhysical / factor)
         }
       } catch {

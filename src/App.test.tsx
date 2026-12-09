@@ -1260,6 +1260,25 @@ describe("App", () => {
     await waitFor(() => expect(state.setSizeMock).toHaveBeenCalled())
   })
 
+  it("caps the panel height to the monitor work area, not the full monitor", async () => {
+    state.isTauriMock.mockReturnValue(true)
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return 5000
+      },
+    })
+    // 1000px monitor with a 500px work area (e.g. a huge taskbar).
+    state.currentMonitorMock.mockResolvedValue({
+      size: { height: 1000 },
+      workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 500 } },
+    })
+    render(<App />)
+    await waitFor(() => expect(state.setSizeMock).toHaveBeenCalled())
+    const heights = state.setSizeMock.mock.calls.map(([size]) => (size as { height: number }).height)
+    expect(Math.max(...heights)).toBeLessThanOrEqual(500 * 0.8 * window.devicePixelRatio)
+  })
+
   it("resizes again via ResizeObserver callback", async () => {
     state.isTauriMock.mockReturnValue(true)
     const OriginalResizeObserver = globalThis.ResizeObserver
