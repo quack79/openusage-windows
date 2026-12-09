@@ -36,7 +36,7 @@ describe("AboutDialog", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "GitHub" }))
     expect(openerState.openUrlMock).toHaveBeenCalledWith(
-      "https://github.com/quack79/openusage-windows"
+      "https://github.com/quack79/quotaquack"
     )
   })
 

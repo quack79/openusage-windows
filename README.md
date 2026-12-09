@@ -6,7 +6,7 @@
 
 **Get your quotas in a row.** QuotaQuack helps you keep track of your AI usage and limits at a glance, right from the Windows system tray, so you can spend less time checking allowances and more time getting things done.
 
-[![Latest release](https://img.shields.io/github/v/release/quack79/openusage-windows?label=Download&color=2ea44f)](https://github.com/quack79/openusage-windows/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/quack79/quotaquack?label=Download&color=2ea44f)](https://github.com/quack79/quotaquack/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-FFC131?logo=tauri&logoColor=white)](https://tauri.app)
@@ -21,9 +21,9 @@
 
 ## ⬇ Download & install
 
-[**Download the latest release**](https://github.com/quack79/openusage-windows/releases/latest) — Windows 10 / 11, 64‑bit.
+[**Download the latest release**](https://github.com/quack79/quotaquack/releases/latest) — Windows 10 / 11, 64‑bit.
 
-1. Grab **`QuotaQuack_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/quack79/openusage-windows/releases/latest) and run it.
+1. Grab **`QuotaQuack_x.y.z_x64-setup.exe`** from the [latest release](https://github.com/quack79/quotaquack/releases/latest) and run it.
 2. Windows SmartScreen may warn that the publisher is unverified (the installer isn't code‑signed) — click **More info → Run anyway**.
 3. The app lands in your **system tray** (bottom‑right, by the clock — click the `^` to find it the first time, then drag it onto the taskbar to pin it).
 4. Press **Ctrl + Shift + U** anywhere, or click the tray icon, to open the panel.

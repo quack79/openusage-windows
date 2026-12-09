@@ -110,7 +110,7 @@ export function AboutDialog({ version, onClose }: AboutDialogProps) {
         <div className="text-sm text-muted-foreground space-y-1">
           <p>
             Open source on{" "}
-            <ExternalLink href="https://github.com/quack79/openusage-windows">
+            <ExternalLink href="https://github.com/quack79/quotaquack">
               GitHub
             </ExternalLink>
           </p>
