@@ -136,7 +136,7 @@
       headers: {
         Authorization: "Bearer " + accessToken,
         Accept: "application/json",
-        "User-Agent": "OpenUsage",
+        "User-Agent": "QuotaQuack",
       },
       timeoutMs: 10000,
     })

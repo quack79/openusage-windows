@@ -25,7 +25,7 @@ vi.mock("@/hooks/use-changelog", () => ({
 describe("AboutDialog", () => {
   it("renders version and the source link", () => {
     render(<AboutDialog version="1.2.3" onClose={() => {}} />)
-    expect(screen.getByText("OpenUsage")).toBeInTheDocument()
+    expect(screen.getByText("QuotaQuack")).toBeInTheDocument()
     expect(screen.getByText("v1.2.3")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "GitHub" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "View Changelog" })).toBeInTheDocument()
@@ -36,7 +36,17 @@ describe("AboutDialog", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "GitHub" }))
     expect(openerState.openUrlMock).toHaveBeenCalledWith(
-      "https://github.com/mesomya/openusage-windows"
+      "https://github.com/quack79/openusage-windows"
+    )
+  })
+
+  it("states it is an unofficial fork and links to upstream OpenUsage", async () => {
+    render(<AboutDialog version="1.2.3" onClose={() => {}} />)
+
+    expect(screen.getByText(/An unofficial fork of/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole("button", { name: "OpenUsage" }))
+    expect(openerState.openUrlMock).toHaveBeenCalledWith(
+      "https://github.com/robinebers/openusage"
     )
   })
 
@@ -58,7 +68,7 @@ describe("AboutDialog", () => {
     await userEvent.keyboard("{Escape}")
 
     expect(onClose).not.toHaveBeenCalled()
-    expect(screen.getByText("OpenUsage")).toBeInTheDocument()
+    expect(screen.getByText("QuotaQuack")).toBeInTheDocument()
   })
 
   it("does not close on other keys", async () => {
@@ -77,7 +87,7 @@ describe("AboutDialog", () => {
 
     // Clicking inside the dialog should not close.
     onClose.mockClear()
-    await userEvent.click(screen.getByText("OpenUsage"))
+    await userEvent.click(screen.getByText("QuotaQuack"))
     expect(onClose).not.toHaveBeenCalled()
   })
 

@@ -1,6 +1,7 @@
 #[cfg(target_os = "macos")]
 mod app_nap;
 mod config;
+mod legacy_migration;
 mod local_http_api;
 mod log_path;
 mod panel;
@@ -193,7 +194,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
         // Reset the tooltip so it doesn't keep showing a stale provider summary
         // after the user disables every provider.
         if let Some(tray) = app_handle.tray_by_id("tray") {
-            let _ = tray.set_tooltip(Some("OpenUsage"));
+            let _ = tray.set_tooltip(Some("QuotaQuack"));
         }
         return;
     }
@@ -222,7 +223,7 @@ fn refresh_enabled_providers(app_handle: &tauri::AppHandle) {
 
     if let Some(tray) = app_handle.tray_by_id("tray") {
         let tooltip = if summary.is_empty() {
-            "OpenUsage".to_string()
+            "QuotaQuack".to_string()
         } else {
             summary.join("\n")
         };
@@ -633,6 +634,41 @@ fn list_plugins(state: tauri::State<'_, Mutex<AppState>>) -> Vec<PluginMeta> {
         .collect()
 }
 
+/// Runs the one-time OpenUsage → QuotaQuack data migration (see
+/// `legacy_migration`). Failures are logged and never block startup.
+fn migrate_from_openusage(app_handle: &tauri::AppHandle) {
+    use tauri::Manager;
+
+    let Ok(app_data_dir) = app_handle.path().app_data_dir() else {
+        return;
+    };
+    match legacy_migration::migrate_app_data(&app_data_dir) {
+        Ok(legacy_migration::MigrationOutcome::Migrated { from, files }) => {
+            log::info!(
+                "migration: copied {} file(s) from {}",
+                files,
+                plugin_engine::host_api::redact_log_message(&from.display().to_string())
+            );
+            // If the user had "start on login" on, QuotaQuack takes it over
+            // (the autostart reconcile step registers it), so drop the old
+            // OpenUsage entry rather than launching both apps at sign-in.
+            #[cfg(target_os = "windows")]
+            {
+                let start_on_login = std::fs::read_to_string(app_data_dir.join("settings.json"))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                    .and_then(|v| v.get("startOnLogin").and_then(|b| b.as_bool()))
+                    .unwrap_or(false);
+                if start_on_login {
+                    legacy_migration::remove_legacy_autostart_entry();
+                }
+            }
+        }
+        Ok(outcome) => log::debug!("migration: {:?}", outcome),
+        Err(e) => log::warn!("migration from OpenUsage failed: {}", e),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let runtime = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
@@ -722,7 +758,12 @@ pub fn run() {
             use tauri::Manager;
 
             let version = app.package_info().version.to_string();
-            log::info!("OpenUsage v{} starting", version);
+            log::info!("QuotaQuack v{} starting", version);
+
+            // One-time copy of OpenUsage's settings and data into the new app
+            // data directory (the identifier changed in the rebrand). Must run
+            // before anything opens the settings store.
+            migrate_from_openusage(app.handle());
 
             // Load config early (lazy init via OnceLock, zero-cost after)
             let _proxy = config::get_resolved_proxy();
