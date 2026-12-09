@@ -11,8 +11,8 @@ export const makeCtx = () => {
       // Matches the runtime value: the host sets ctx.app.platform to
       // std::env::consts::OS, which is "macos" on macOS (never "darwin").
       platform: "macos",
-      appDataDir: "/tmp/openusage-test",
-      pluginDataDir: "/tmp/openusage-test/plugin",
+      appDataDir: "/tmp/quotaquack-test",
+      pluginDataDir: "/tmp/quotaquack-test/plugin",
     },
     host: {
       fs: {

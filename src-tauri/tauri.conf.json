@@ -64,7 +64,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU1QzgzMEJGMDY3QzhCMzIKUldReWkzd0d2ekRJVlVsblVESW5vaHpTcGF6YXNzREJ2UFNLbGg3Z3hHaENaRGVha1RlbWV3dWgK",
       "endpoints": [
-        "https://github.com/quack79/openusage-windows/releases/latest/download/latest.json"
+        "https://github.com/quack79/quotaquack/releases/latest/download/latest.json"
       ]
     }
   }
