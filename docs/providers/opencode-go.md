@@ -1,26 +1,50 @@
 # OpenCode Go
 
-> Uses local OpenCode history from SQLite to track observed OpenCode Go spend on this machine.
+> Reads account usage for OpenCode Go from OpenCode's usage API, using the sign-in the OpenCode CLI already stored. Falls back to estimating from local OpenCode history when the API is unavailable.
 
 ## Overview
 
-- **Source of truth:** `~/.local/share/opencode/opencode.db`
-- **Auth discovery:** `~/.local/share/opencode/auth.json`
+- **Usage API:** `GET https://opencode.ai/zen/go/v1/usage`
+- **Plan API:** `GET https://opencode.ai/console/api/go/status` (Console sign-in only)
+- **Credential sources:** `~/.local/share/opencode/auth.json`, then the `credential` table in `~/.local/share/opencode/opencode.db`
 - **Provider ID:** `opencode-go`
-- **Usage scope:** local observed assistant spend only
+- **Usage scope:** account-wide (API); local observed spend only (fallback)
 
-## Detection
+On Windows `~` is `%USERPROFILE%`, so the files live in `%USERPROFILE%\.local\share\opencode\`.
 
-The plugin enables when either condition is true:
+## Credentials
 
-- `~/.local/share/opencode/auth.json` contains an `opencode-go` entry with a non-empty `key`
-- local OpenCode history already contains `opencode-go` assistant messages with numeric `cost`
+QuotaQuack never writes or refreshes OpenCode's credentials; it only reads them.
 
-If neither signal exists, the plugin stays hidden.
+1. `auth.json` (OpenCode 1.x): an `opencode-go` entry with a non-empty `key` (Go API key).
+2. `opencode.db` → `credential` table (OpenCode 2.x, written by `opencode auth login`), active rows with `integration_id` of `opencode-go` (preferred) or `opencode`:
+   - `type: "oauth"` → the OpenCode Console sign-in. Its `access` token is sent as `Authorization: Bearer …` and `metadata.orgID` as `x-opencode-org-id` (usage) / `x-org-id` (plan).
+   - a row with a `key` → used as an API key.
 
-## Data Source
+## Usage Response
 
-QuotaQuack reads the local OpenCode SQLite database directly:
+```json
+{ "usage": {
+  "rolling": { "percent": 2,  "resetsAt": "…" },
+  "weekly":  { "percent": 5,  "resetsAt": "…" },
+  "monthly": { "percent": 42, "resetsAt": "…" }
+} }
+```
+
+- `Session` ← `rolling` (5h). At `0%`, a reset exactly one period away is OpenCode's "not started" placeholder and is hidden.
+- `Weekly` ← `weekly`, `Monthly` ← `monthly`.
+
+The plan badge comes from the Go status `product`: `go` → Go, `go-plus` → Go Plus, `go-teams` → Go Teams. API-key sign-ins (and failed lookups) show `Go`.
+
+## Errors
+
+- `403` with `error.type = "EntitlementError"` → "No OpenCode Go subscription on this account."
+- `401`/`403` otherwise → sign-in expired / API key invalid; run `opencode auth login` again.
+- Network errors, other HTTP errors or an unexpected payload → fall back to local history if any, otherwise show the error.
+
+## Local History Fallback
+
+Used when no credential is found or the API is unavailable. Reads OpenCode 1.x's `message` table (OpenCode 2.x no longer has it):
 
 ```sql
 SELECT
@@ -33,30 +57,14 @@ WHERE json_valid(data)
   AND json_type(data, '$.cost') IN ('integer', 'real')
 ```
 
-Only assistant messages with numeric `cost` count. Missing remote or other-device usage is not estimated.
-
-## Limits
-
-QuotaQuack uses the current published OpenCode Go plan limits from the official docs:
-
-- `5h`: `$12`
-- `Weekly`: `$30`
-- `Monthly`: `$60`
-
-Bars show observed local spend as a percentage of those fixed limits and clamp at `100%`.
-
-## Window Rules
+Bars show observed local spend as a percentage of the published Go limits (`5h` $12, `Weekly` $30, `Monthly` $60), clamped at `100%`:
 
 - `5h`: rolling last 5 hours from now
 - `Weekly`: UTC Monday `00:00` through the next UTC Monday `00:00`
-- `Monthly`: inferred subscription-style monthly window using the earliest local OpenCode Go usage timestamp as the anchor
+- `Monthly`: anchored on the earliest local Go usage timestamp, or UTC calendar months if there is none
 
-Monthly usage is inferred from local history, not read from OpenCode’s account API. QuotaQuack reuses the earliest observed local OpenCode Go usage timestamp as the monthly anchor. If no local history exists yet, it falls back to UTC calendar month boundaries until the first Go usage is recorded.
+If history exists but its rows can't be read, the provider shows a grey `Status: No usage data` badge.
 
-## Failure Behavior
+## Detection
 
-If auth or prior history already indicates OpenCode Go is in use, but SQLite becomes unreadable or malformed, the provider stays visible and shows a grey `Status: No usage data` badge instead of failing hard.
-
-## Future Compatibility
-
-The public provider identity stays `opencode-go`. If OpenCode later exposes account-truth usage by API key, QuotaQuack can swap the backend without changing the provider ID or UI contract.
+The provider is hidden ("OpenCode Go not detected") when there is no credential and no local Go history.

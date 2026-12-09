@@ -2,8 +2,29 @@
   const PROVIDER_ID = "opencode-go";
   const AUTH_PATH = "~/.local/share/opencode/auth.json";
   const DB_PATH = "~/.local/share/opencode/opencode.db";
+  // Account-truth usage, as read by upstream OpenUsage and OpenCode's own Go page.
+  // Accepts either an OpenCode Go API key or an OpenCode Console sign-in token.
+  const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
+  const GO_STATUS_URL = "https://opencode.ai/console/api/go/status";
   const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
+  // OpenCode answers an untouched rolling window with resetsAt = now + 5h; treat
+  // anything within this tolerance of a full period as "not started".
+  const PLACEHOLDER_RESET_TOLERANCE_MS = 2000;
+  const PLAN_NAMES = { go: "Go", "go-plus": "Go Plus", "go-teams": "Go Teams" };
+
+  // OpenCode >= 2.x keeps `opencode auth login` credentials in its SQLite
+  // database instead of auth.json. Prefer a dedicated Go entry, then the
+  // OpenCode Console sign-in, newest first.
+  const CREDENTIAL_SQL = `
+    SELECT integration_id AS integrationId, value
+    FROM credential
+    WHERE integration_id IN ('opencode-go', 'opencode')
+      AND (active IS NULL OR active = 1)
+    ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END,
+      time_updated DESC
+  `;
   const LIMITS = {
     session: 12,
     weekly: 30,
@@ -179,6 +200,158 @@
     }
   }
 
+  function credentialFromValue(raw) {
+    const value =
+      typeof raw === "string" ? safeParse(raw) : raw && typeof raw === "object" ? raw : null;
+    if (!value) return null;
+    if (value.type === "oauth" && typeof value.access === "string" && value.access.trim()) {
+      const metadata = value.metadata && typeof value.metadata === "object" ? value.metadata : {};
+      const orgId = typeof metadata.orgID === "string" && metadata.orgID.trim() ? metadata.orgID.trim() : null;
+      return { kind: "oauth", token: value.access.trim(), orgId };
+    }
+    if (typeof value.key === "string" && value.key.trim()) {
+      return { kind: "apiKey", token: value.key.trim(), orgId: null };
+    }
+    return null;
+  }
+
+  function safeParse(text) {
+    try {
+      const parsed = JSON.parse(text);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function loadDbCredential(ctx) {
+    const result = queryRows(ctx, CREDENTIAL_SQL);
+    if (!result.ok) return null;
+    for (let i = 0; i < result.rows.length; i += 1) {
+      const row = result.rows[i];
+      if (!row || typeof row !== "object") continue;
+      const credential = credentialFromValue(row.value);
+      if (credential) return credential;
+    }
+    return null;
+  }
+
+  function loadCredential(ctx) {
+    const legacyKey = loadAuthKey(ctx);
+    if (legacyKey) return { kind: "apiKey", token: legacyKey, orgId: null };
+    return loadDbCredential(ctx);
+  }
+
+  function apiHeaders(credential, orgHeader) {
+    const headers = {
+      Authorization: "Bearer " + credential.token,
+      Accept: "application/json",
+    };
+    if (credential.orgId) headers[orgHeader] = credential.orgId;
+    return headers;
+  }
+
+  function apiWindow(ctx, raw, label, periodMs, nowMs, dropsPlaceholderReset) {
+    if (!raw || typeof raw !== "object") return null;
+    const percent = readNumber(raw.percent);
+    const resetMs = typeof raw.resetsAt === "string" ? Date.parse(raw.resetsAt) : NaN;
+    if (percent === null || !Number.isFinite(resetMs)) return null;
+    const used = Math.round(Math.max(0, Math.min(100, percent)) * 10) / 10;
+    let resetsAt = toIso(resetMs);
+    if (
+      dropsPlaceholderReset &&
+      used === 0 &&
+      Math.abs(resetMs - nowMs - periodMs) <= PLACEHOLDER_RESET_TOLERANCE_MS
+    ) {
+      resetsAt = null;
+    }
+    return ctx.line.progress({
+      label,
+      used,
+      limit: 100,
+      format: { kind: "percent" },
+      resetsAt,
+      periodDurationMs: periodMs,
+    });
+  }
+
+  function apiLines(ctx, json, nowMs) {
+    const usage = json && typeof json === "object" ? json.usage : null;
+    if (!usage || typeof usage !== "object") return null;
+    const lines = [
+      apiWindow(ctx, usage.rolling, "Session", FIVE_HOURS_MS, nowMs, true),
+      apiWindow(ctx, usage.weekly, "Weekly", WEEK_MS, nowMs, false),
+      apiWindow(ctx, usage.monthly, "Monthly", MONTH_MS, nowMs, false),
+    ];
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i]) return null;
+    }
+    return lines;
+  }
+
+  function errorType(json) {
+    const error = json && typeof json === "object" ? json.error : null;
+    return error && typeof error === "object" && typeof error.type === "string" ? error.type : null;
+  }
+
+  // Plan name from the Console Go status; only a Console sign-in can read it.
+  function loadPlan(ctx, credential) {
+    if (credential.kind !== "oauth") return "Go";
+    try {
+      const result = ctx.util.requestJson({
+        method: "GET",
+        url: GO_STATUS_URL,
+        headers: apiHeaders(credential, "x-org-id"),
+        timeoutMs: 10000,
+      });
+      if (result.resp.status >= 200 && result.resp.status < 300 && result.json) {
+        return PLAN_NAMES[result.json.product] || "Go";
+      }
+      ctx.host.log.warn("go status lookup failed: HTTP " + result.resp.status);
+    } catch (e) {
+      ctx.host.log.warn("go status lookup failed: " + String(e));
+    }
+    return "Go";
+  }
+
+  // Returns { ok: true, result } on account-truth usage, { ok: false } when the
+  // caller may fall back to local history, or throws for definite user errors.
+  function probeApi(ctx, credential) {
+    let result;
+    try {
+      result = ctx.util.requestJson({
+        method: "GET",
+        url: USAGE_URL,
+        headers: apiHeaders(credential, "x-opencode-org-id"),
+        timeoutMs: 15000,
+      });
+    } catch (e) {
+      ctx.host.log.warn("usage request failed: " + String(e));
+      return { ok: false, reason: "Request failed. Check your connection." };
+    }
+
+    const status = result.resp.status;
+    if (status === 403 && errorType(result.json) === "EntitlementError") {
+      throw "No OpenCode Go subscription on this account.";
+    }
+    if (ctx.util.isAuthStatus(status)) {
+      throw credential.kind === "oauth"
+        ? "OpenCode sign-in expired. Run `opencode auth login` again."
+        : "OpenCode Go API key invalid or expired.";
+    }
+    if (status < 200 || status >= 300) {
+      ctx.host.log.warn("usage request returned HTTP " + status);
+      return { ok: false, reason: "OpenCode Go usage request failed (HTTP " + status + ")." };
+    }
+
+    const lines = apiLines(ctx, result.json, readNowMs());
+    if (!lines) {
+      ctx.host.log.warn("usage response had an unexpected shape");
+      return { ok: false, reason: "Could not parse OpenCode Go usage data." };
+    }
+    return { ok: true, result: { plan: loadPlan(ctx, credential), lines } };
+  }
+
   function hasHistory(ctx) {
     const result = queryRows(ctx, HISTORY_EXISTS_SQL);
     if (!result.ok) return { ok: false, present: false };
@@ -260,12 +433,24 @@
   }
 
   function probe(ctx) {
-    const authKey = loadAuthKey(ctx);
+    const credential = loadCredential(ctx);
+    let apiFailure = null;
+    if (credential) {
+      const api = probeApi(ctx, credential);
+      if (api.ok) return api.result;
+      apiFailure = api.reason;
+    }
+
+    // Fallback: estimate from local history (OpenCode 1.x `message` table).
     const history = hasHistory(ctx);
-    const detected = !!authKey || (history.ok && history.present);
+    const detected = !!credential || (history.ok && history.present);
 
     if (!detected) {
-      throw "OpenCode Go not detected. Log in with OpenCode Go or use it locally first.";
+      throw "OpenCode Go not detected. Log in with `opencode auth login` or use OpenCode Go locally first.";
+    }
+
+    if (apiFailure && !(history.ok && history.present)) {
+      throw apiFailure;
     }
 
     if (!history.ok) {
