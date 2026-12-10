@@ -1,9 +1,14 @@
 import { useEffect, useRef } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { getCurrentWindow } from "@tauri-apps/api/window"
-import { LogicalPosition } from "@tauri-apps/api/dpi"
+import { PhysicalPosition } from "@tauri-apps/api/dpi"
 import { useShallow } from "zustand/react/shallow"
 import { AppContent, type AppContentActionProps } from "@/components/app/app-content"
+import {
+  beginPanelDrag,
+  isPanelDragStart,
+  type PanelDragSession,
+} from "@/components/app/panel-drag"
 import { PanelFooter } from "@/components/panel-footer"
 import { SideNav, type NavPlugin, type PluginContextAction } from "@/components/side-nav"
 import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
@@ -83,70 +88,28 @@ export function AppShell({
   const isWindows =
     typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent)
 
-  const dragCleanupRef = useRef<(() => void) | null>(null)
-  useEffect(() => () => dragCleanupRef.current?.(), [])
+  const dragSessionRef = useRef<PanelDragSession | null>(null)
+  useEffect(() => () => dragSessionRef.current?.cancel(), [])
 
-  const handlePanelDragStart = async (e: React.MouseEvent) => {
-    if (!isWindows || e.button !== 0) return
+  const handlePanelDragStart = (e: React.MouseEvent) => {
+    if (!isPanelDragStart(e, isWindows)) return
     e.preventDefault()
-    const appWindow = getCurrentWindow()
-    // CSS screen coords (e.screenX/Y) are logical pixels, the same unit as Tauri's
-    // LogicalPosition. Work entirely in logical space and let Tauri convert to
-    // physical per the monitor the window currently sits on — so dragging across
-    // monitors with different DPI scale factors stays correct (no stale dpr).
-    const startCx = e.screenX
-    const startCy = e.screenY
-    let originX: number
-    let originY: number
-    try {
-      const scale = await appWindow.scaleFactor()
-      const phys = await appWindow.outerPosition()
-      originX = phys.x / scale
-      originY = phys.y / scale
-    } catch {
-      return
-    }
+    dragSessionRef.current?.cancel()
+    dragSessionRef.current = beginPanelDrag(e, {
+      appWindow: getCurrentWindow(),
+      invoke,
+      createPosition: (x, y) => new PhysicalPosition(x, y),
+      devicePixelRatio: () => window.devicePixelRatio,
+      addWindowListener: (type, handler) => window.addEventListener(type, handler),
+      removeWindowListener: (type, handler) => window.removeEventListener(type, handler),
+      requestFrame: (callback) => requestAnimationFrame(callback),
+      cancelFrame: (handle) => cancelAnimationFrame(handle),
+    })
+  }
 
-    // Tell the backend a drag is in progress so it stops re-placing the panel on
-    // resize; on drag end it clamps the panel into the visible work area and
-    // remembers the spot for the next open.
-    void invoke("set_panel_dragging", { dragging: true }).catch(() => {})
-
-    let rafId: number | null = null
-    let lastCx = startCx
-    let lastCy = startCy
-    let moved = false
-    const applyMove = () => {
-      rafId = null
-      const x = originX + (lastCx - startCx)
-      const y = originY + (lastCy - startCy)
-      return appWindow.setPosition(new LogicalPosition(x, y)).catch(() => {})
-    }
-    const onMove = (ev: MouseEvent) => {
-      lastCx = ev.screenX
-      lastCy = ev.screenY
-      moved = true
-      if (rafId == null) rafId = requestAnimationFrame(applyMove)
-    }
-    const cleanup = () => {
-      window.removeEventListener("mousemove", onMove)
-      window.removeEventListener("mouseup", cleanup)
-      dragCleanupRef.current = null
-      // Flush the final pointer position before the backend clamps + saves it.
-      let finalMove: Promise<unknown> = Promise.resolve()
-      if (rafId != null) {
-        cancelAnimationFrame(rafId)
-        finalMove = applyMove()
-      }
-      // A plain click (no movement) must not pin the panel to a saved spot.
-      void finalMove
-        .then(() => invoke("set_panel_dragging", { dragging: false, save: moved }))
-        .catch(() => {})
-    }
-    dragCleanupRef.current?.()
-    dragCleanupRef.current = cleanup
-    window.addEventListener("mousemove", onMove)
-    window.addEventListener("mouseup", cleanup)
+  const handlePanelDragReset = () => {
+    const reset = dragSessionRef.current?.reset() ?? invoke("reset_panel_position")
+    void reset.catch(() => {})
   }
 
   return (
@@ -168,9 +131,7 @@ export function AppShell({
             <div
               aria-hidden="true"
               title="Drag to move · double-click to snap back to the tray"
-              onDoubleClick={() => {
-                void invoke("reset_panel_position").catch(() => {})
-              }}
+              onDoubleClick={handlePanelDragReset}
               className="flex flex-1 h-full cursor-grab items-center justify-center active:cursor-grabbing"
             >
               <div className="pointer-events-none h-1 w-8 rounded-full bg-border" />
