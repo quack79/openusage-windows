@@ -52,7 +52,73 @@ describe("usePanel", () => {
     invokeMock.mockResolvedValue(undefined)
     listenMock.mockResolvedValue(vi.fn())
     currentMonitorMock.mockResolvedValue(null)
-    getCurrentWindowMock.mockReturnValue({ setSize: vi.fn().mockResolvedValue(undefined) })
+    getCurrentWindowMock.mockReturnValue({
+      setSize: vi.fn().mockResolvedValue(undefined),
+      onMoved: vi.fn().mockResolvedValue(vi.fn()),
+      onScaleChanged: vi.fn().mockResolvedValue(vi.fn()),
+    })
+  })
+
+  it("re-measures the height cap after moving to a smaller monitor", async () => {
+    const setSizeMock = vi.fn().mockResolvedValue(undefined)
+    const movedHandlers: Array<() => void> = []
+    getCurrentWindowMock.mockReturnValue({
+      setSize: setSizeMock,
+      onMoved: vi.fn(async (handler: () => void) => {
+        movedHandlers.push(handler)
+        return vi.fn()
+      }),
+      onScaleChanged: vi.fn().mockResolvedValue(vi.fn()),
+    })
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "scrollHeight"
+    )
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get: () => 5000,
+    })
+    currentMonitorMock.mockResolvedValue({
+      size: { height: 1000 },
+      workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 800 } },
+    })
+
+    try {
+      const props = {
+        activeView: "home" as const,
+        setActiveView: vi.fn(),
+        showAbout: false,
+        setShowAbout: vi.fn(),
+        displayPlugins: [],
+      }
+      const hook = renderHook((current) => usePanel(current), { initialProps: props })
+      // The resize effect needs a mounted container; attach one and rerun it.
+      act(() => {
+        hook.result.current.containerRef.current = document.createElement("div")
+      })
+      hook.rerender({ ...props, displayPlugins: [] })
+
+      await waitFor(() => expect(setSizeMock).toHaveBeenCalled())
+      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ height: 640 })
+
+      setSizeMock.mockClear()
+      currentMonitorMock.mockResolvedValue({
+        size: { height: 1000 },
+        workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 400 } },
+      })
+      act(() => {
+        for (const handler of movedHandlers) handler()
+      })
+
+      await waitFor(() => expect(setSizeMock).toHaveBeenCalled())
+      expect(setSizeMock.mock.lastCall?.[0]).toMatchObject({ height: 320 })
+    } finally {
+      if (originalScrollHeight) {
+        Object.defineProperty(HTMLElement.prototype, "scrollHeight", originalScrollHeight)
+      } else {
+        delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight
+      }
+    }
   })
 
   it("handles tray show-about event", async () => {

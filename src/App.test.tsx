@@ -7,6 +7,8 @@ const state = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   isTauriMock: vi.fn(() => false),
   setSizeMock: vi.fn(),
+  onMovedMock: vi.fn(),
+  onScaleChangedMock: vi.fn(),
   currentMonitorMock: vi.fn(),
   startBatchMock: vi.fn(),
   savePluginSettingsMock: vi.fn(),
@@ -169,7 +171,11 @@ vi.mock("@tauri-apps/api/path", () => ({
 }))
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ setSize: state.setSizeMock }),
+  getCurrentWindow: () => ({
+    setSize: state.setSizeMock,
+    onMoved: state.onMovedMock,
+    onScaleChanged: state.onScaleChangedMock,
+  }),
   PhysicalSize: class {
     width: number
     height: number
@@ -257,6 +263,10 @@ describe("App", () => {
     state.isTauriMock.mockReset()
     state.isTauriMock.mockReturnValue(false)
     state.setSizeMock.mockReset()
+    state.onMovedMock.mockReset()
+    state.onMovedMock.mockResolvedValue(() => {})
+    state.onScaleChangedMock.mockReset()
+    state.onScaleChangedMock.mockResolvedValue(() => {})
     state.currentMonitorMock.mockReset()
     state.startBatchMock.mockReset()
     state.savePluginSettingsMock.mockReset()
@@ -1258,6 +1268,25 @@ describe("App", () => {
     state.currentMonitorMock.mockResolvedValueOnce(null)
     render(<App />)
     await waitFor(() => expect(state.setSizeMock).toHaveBeenCalled())
+  })
+
+  it("caps the panel height to the monitor work area, not the full monitor", async () => {
+    state.isTauriMock.mockReturnValue(true)
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get() {
+        return 5000
+      },
+    })
+    // 1000px monitor with a 500px work area (e.g. a huge taskbar).
+    state.currentMonitorMock.mockResolvedValue({
+      size: { height: 1000 },
+      workArea: { position: { x: 0, y: 0 }, size: { width: 1920, height: 500 } },
+    })
+    render(<App />)
+    await waitFor(() => expect(state.setSizeMock).toHaveBeenCalled())
+    const heights = state.setSizeMock.mock.calls.map(([size]) => (size as { height: number }).height)
+    expect(Math.max(...heights)).toBeLessThanOrEqual(500 * 0.8 * window.devicePixelRatio)
   })
 
   it("resizes again via ResizeObserver callback", async () => {
