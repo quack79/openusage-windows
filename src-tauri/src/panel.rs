@@ -521,6 +521,17 @@ mod geom {
         }
 
         #[test]
+        fn free_anchor_returns_to_base_after_shrink() {
+            // A taller panel is pushed up to fit the work area; when it shrinks
+            // again the base (chosen) y is restored instead of drifting upward.
+            let base = (100.0, 100.0);
+            let grown = clamp_into(base.0, base.1, 400.0, 1000.0, WORK_BOTTOM);
+            assert_eq!(grown.1, 32.0);
+            let shrunk = clamp_into(base.0, base.1, 400.0, 600.0, WORK_BOTTOM);
+            assert_eq!(shrunk, (100.0, 100.0));
+        }
+
+        #[test]
         fn best_area_picks_largest_overlap() {
             let left = Rect::new(-1920.0, 0.0, 1920.0, 1040.0);
             let window = Rect::new(-100.0, 100.0, 400.0, 600.0);
@@ -561,8 +572,10 @@ mod other {
     enum Anchor {
         /// Default: next to the tray icon (physical rect).
         Tray(Rect),
-        /// User-chosen (or saved) spot: keep it, only clamp into the work area.
-        Free,
+        /// User-chosen (or saved) top-left: clamp that spot for the window's
+        /// current size. Keeping the base means a panel that was pushed up to
+        /// fit taller content returns to the chosen spot when it shrinks again.
+        Free { x: f64, y: f64 },
     }
     static ANCHOR: Mutex<Option<Anchor>> = Mutex::new(None);
 
@@ -703,14 +716,14 @@ mod other {
                     PANEL_GAP * monitor.scale_factor(),
                 )
             }
-            Anchor::Free => {
+            Anchor::Free { x, y } => {
                 let areas: Vec<Rect> = monitors.iter().map(monitor_work_area).collect();
                 let area = geom::best_area(current, &areas)
                     .or_else(|| window.primary_monitor().ok().flatten().map(|m| monitor_work_area(&m)));
                 let Some(area) = area else {
                     return;
                 };
-                geom::clamp_into(current.x, current.y, current.w, current.h, area)
+                geom::clamp_into(x, y, current.w, current.h, area)
             }
         };
 
@@ -740,17 +753,25 @@ mod other {
             };
             if on_screen {
                 let _ = window.set_position(PhysicalPosition::new(x as i32, y as i32));
-                set_anchor(Some(Anchor::Free));
+                set_anchor(Some(Anchor::Free { x: x as f64, y: y as f64 }));
                 apply_anchor(&window);
                 return;
             }
             log::info!("panel: saved position is off-screen, using tray placement");
         }
 
-        set_anchor(Some(match tray_icon {
+        let anchor = match tray_icon {
             Some(icon) => Anchor::Tray(icon),
-            None => Anchor::Free,
-        }));
+            None => {
+                // No tray rect to anchor against: keep the current spot as the base.
+                let (x, y) = window
+                    .outer_position()
+                    .map(|p| (p.x as f64, p.y as f64))
+                    .unwrap_or((0.0, 0.0));
+                Anchor::Free { x, y }
+            }
+        };
+        set_anchor(Some(anchor));
         apply_anchor(&window);
     }
 
@@ -885,10 +906,18 @@ mod other {
         if dragging || !save {
             return;
         }
-        set_anchor(Some(Anchor::Free));
         let Some(window) = app_handle.get_webview_window("main") else {
             return;
         };
+        // Remember the spot the pointer chose, then clamp for the current size.
+        let Ok(base) = window.outer_position() else {
+            log::warn!("panel: failed to read position after drag");
+            return;
+        };
+        set_anchor(Some(Anchor::Free {
+            x: base.x as f64,
+            y: base.y as f64,
+        }));
         apply_anchor(&window);
         match window.outer_position() {
             Ok(pos) => write_saved_position(app_handle, Some((pos.x, pos.y))),

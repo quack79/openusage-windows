@@ -8,6 +8,8 @@ import type { DisplayPluginState } from "@/hooks/app/use-app-plugin-views"
 const PANEL_WIDTH = 400
 const MAX_HEIGHT_FALLBACK_PX = 600
 const MAX_HEIGHT_FRACTION_OF_MONITOR = 0.8
+// Coalesce the burst of move events a drag emits into one re-measure.
+const MONITOR_CHANGE_DEBOUNCE_MS = 120
 
 type UsePanelArgs = {
   activeView: ActiveView
@@ -210,7 +212,36 @@ export function usePanel({
     })
     observer.observe(container)
 
-    return () => observer.disconnect()
+    // Moving between monitors changes both the work area and the scale factor;
+    // re-measure so a panel sized for a larger monitor fits the smaller one.
+    const appWindow = getCurrentWindow()
+    let disposed = false
+    let moveTimer: ReturnType<typeof setTimeout> | null = null
+    const unlisteners: Array<() => void> = []
+    const scheduleResize = () => {
+      if (moveTimer != null) clearTimeout(moveTimer)
+      moveTimer = setTimeout(() => {
+        moveTimer = null
+        void resizeWindow()
+      }, MONITOR_CHANGE_DEBOUNCE_MS)
+    }
+    const subscribe = (pending: Promise<() => void>) => {
+      void pending
+        .then((unlisten) => {
+          if (disposed) unlisten()
+          else unlisteners.push(unlisten)
+        })
+        .catch(() => {})
+    }
+    subscribe(appWindow.onMoved(scheduleResize))
+    subscribe(appWindow.onScaleChanged(scheduleResize))
+
+    return () => {
+      disposed = true
+      if (moveTimer != null) clearTimeout(moveTimer)
+      for (const unlisten of unlisteners) unlisten()
+      observer.disconnect()
+    }
   }, [activeView, displayPlugins])
 
   useEffect(() => {

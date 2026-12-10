@@ -7,6 +7,8 @@ const state = vi.hoisted(() => ({
   invokeMock: vi.fn(),
   isTauriMock: vi.fn(() => false),
   setSizeMock: vi.fn(),
+  onMovedMock: vi.fn(),
+  onScaleChangedMock: vi.fn(),
   currentMonitorMock: vi.fn(),
   startBatchMock: vi.fn(),
   savePluginSettingsMock: vi.fn(),
@@ -169,7 +171,11 @@ vi.mock("@tauri-apps/api/path", () => ({
 }))
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ setSize: state.setSizeMock }),
+  getCurrentWindow: () => ({
+    setSize: state.setSizeMock,
+    onMoved: state.onMovedMock,
+    onScaleChanged: state.onScaleChangedMock,
+  }),
   PhysicalSize: class {
     width: number
     height: number
@@ -257,6 +263,10 @@ describe("App", () => {
     state.isTauriMock.mockReset()
     state.isTauriMock.mockReturnValue(false)
     state.setSizeMock.mockReset()
+    state.onMovedMock.mockReset()
+    state.onMovedMock.mockResolvedValue(() => {})
+    state.onScaleChangedMock.mockReset()
+    state.onScaleChangedMock.mockResolvedValue(() => {})
     state.currentMonitorMock.mockReset()
     state.startBatchMock.mockReset()
     state.savePluginSettingsMock.mockReset()
