@@ -1,6 +1,6 @@
 [package]
 name = "quotaquack"
-version = "0.6.37"
+version = "0.6.38"
 description = "QuotaQuack is an unofficial Windows fork of OpenUsage, an AI subscription limit tracker"
 authors = ["mesomya"]
 edition = "2024"
