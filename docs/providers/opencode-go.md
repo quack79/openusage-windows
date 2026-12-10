@@ -18,8 +18,10 @@ QuotaQuack never writes or refreshes OpenCode's credentials; it only reads them.
 
 1. `auth.json` (OpenCode 1.x): an `opencode-go` entry with a non-empty `key` (Go API key).
 2. `opencode.db` → `credential` table (OpenCode 2.x, written by `opencode auth login`), active rows with `integration_id` of `opencode-go` (preferred) or `opencode`:
-   - `type: "oauth"` → the OpenCode Console sign-in. Its `access` token is sent as `Authorization: Bearer …` and `metadata.orgID` as `x-opencode-org-id` (usage) / `x-org-id` (plan).
+   - `type: "oauth"` → the OpenCode Console sign-in. Its `access` token is sent as `Authorization: Bearer …` and `metadata.orgID` as `x-opencode-org-id` (usage) / `x-org-id` (plan). When `metadata.server` names another Console server, that server's origin is used for both endpoints instead of `opencode.ai`.
    - a row with a `key` → used as an API key.
+
+Every credential is tried in that order. A rejected old key does not stop a newer OpenCode 2.x sign-in from being used.
 
 ## Usage Response
 
@@ -39,8 +41,9 @@ The plan badge comes from the Go status `product`: `go` → Go, `go-plus` → Go
 ## Errors
 
 - `403` with `error.type = "EntitlementError"` → "No OpenCode Go subscription on this account."
-- `401`/`403` otherwise → sign-in expired / API key invalid; run `opencode auth login` again.
-- Network errors, other HTTP errors or an unexpected payload → fall back to local history if any, otherwise show the error.
+- `401` → sign-in expired / API key invalid; run `opencode auth login` again.
+- A plain `403` (firewall, proxy or other server-side block), network errors, other HTTP errors or an unexpected payload → fall back to local history if any, otherwise show the error.
+- A `percent` that is missing, `null` or empty is malformed, not `0%`.
 
 ## Local History Fallback
 

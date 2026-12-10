@@ -286,6 +286,115 @@ describe("opencode-go plugin", () => {
     expect(call.headers["x-opencode-org-id"]).toBeUndefined();
   });
 
+  it("falls through a revoked auth.json key to the 2.x sign-in", async () => {
+    const ctx = makeCtx();
+    setAuth(ctx, "revoked-go-key");
+    setHistoryQuery(ctx, [], { credentials: [oauthCredentialRow()] });
+    setHttp(ctx, {
+      [USAGE_URL]: (opts) =>
+        opts.headers.Authorization === "Bearer console-access-token"
+          ? { status: 200, headers: {}, bodyText: usageBody() }
+          : { status: 401, headers: {}, bodyText: "{}" },
+      [GO_STATUS_URL]: { status: 200, headers: {}, bodyText: JSON.stringify({ product: "go" }) },
+    });
+
+    const plugin = await loadPlugin();
+    const result = plugin.probe(ctx);
+
+    expect(result.lines.map((line) => line.used)).toEqual([2, 5, 42]);
+    const usageCalls = ctx.host.http.request.mock.calls
+      .map(([opts]) => opts)
+      .filter((opts) => opts.url === USAGE_URL);
+    expect(usageCalls.map((opts) => opts.headers.Authorization)).toEqual([
+      "Bearer revoked-go-key",
+      "Bearer console-access-token",
+    ]);
+  });
+
+  it("reports a plain 403 as an HTTP failure and keeps the history fallback", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-03-06T12:00:00.000Z"));
+
+    const ctx = makeCtx();
+    setHistoryQuery(
+      ctx,
+      [{ createdMs: Date.parse("2026-03-06T11:00:00.000Z"), cost: 3 }],
+      { credentials: [oauthCredentialRow()] },
+    );
+    setHttp(ctx, {
+      [USAGE_URL]: {
+        status: 403,
+        headers: {},
+        bodyText: JSON.stringify({ error: { type: "Forbidden" } }),
+      },
+    });
+
+    const plugin = await loadPlugin();
+    expect(plugin.probe(ctx).lines[0].used).toBe(25);
+  });
+
+  it("does not report a plain 403 as an expired sign-in", async () => {
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [], { credentials: [oauthCredentialRow()] });
+    setHttp(ctx, {
+      [USAGE_URL]: {
+        status: 403,
+        headers: {},
+        bodyText: JSON.stringify({ error: { type: "Forbidden" } }),
+      },
+    });
+
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow(
+      "OpenCode Go usage request failed (HTTP 403).",
+    );
+  });
+
+  it("rejects a null percent instead of showing it as 0% used", async () => {
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [], { credentials: [oauthCredentialRow()] });
+    setHttp(ctx, {
+      [USAGE_URL]: {
+        status: 200,
+        headers: {},
+        bodyText: usageBody({
+          rolling: { status: "ok", percent: null, resetsAt: "2026-03-06T15:30:00.000Z" },
+        }),
+      },
+    });
+
+    const plugin = await loadPlugin();
+    expect(() => plugin.probe(ctx)).toThrow("Could not parse OpenCode Go usage data.");
+  });
+
+  it("uses the sign-in's Console server for both endpoints", async () => {
+    const ctx = makeCtx();
+    setHistoryQuery(ctx, [], {
+      credentials: [
+        oauthCredentialRow({
+          metadata: {
+            server: "https://console.example.com/console",
+            orgID: "org_2",
+          },
+        }),
+      ],
+    });
+    const usageUrl = "https://console.example.com/zen/go/v1/usage";
+    const statusUrl = "https://console.example.com/console/api/go/status";
+    setHttp(ctx, {
+      [usageUrl]: { status: 200, headers: {}, bodyText: usageBody() },
+      [statusUrl]: { status: 200, headers: {}, bodyText: JSON.stringify({ product: "go" }) },
+    });
+
+    const plugin = await loadPlugin();
+    plugin.probe(ctx);
+
+    expect(ctx.host.http.request.mock.calls.map(([opts]) => opts.url)).toEqual([
+      usageUrl,
+      statusUrl,
+    ]);
+  });
+
   it("accepts an API-key credential stored in the database", async () => {
     const ctx = makeCtx();
     setHistoryQuery(ctx, [], {

@@ -4,8 +4,10 @@
   const DB_PATH = "~/.local/share/opencode/opencode.db";
   // Account-truth usage, as read by upstream OpenUsage and OpenCode's own Go page.
   // Accepts either an OpenCode Go API key or an OpenCode Console sign-in token.
-  const USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
-  const GO_STATUS_URL = "https://opencode.ai/console/api/go/status";
+  // A sign-in issued by another Console server uses that server's origin.
+  const DEFAULT_API_ORIGIN = "https://opencode.ai";
+  const USAGE_PATH = "/zen/go/v1/usage";
+  const GO_STATUS_PATH = "/console/api/go/status";
   const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
   const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
   const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
@@ -53,8 +55,16 @@
   `;
 
   function readNumber(value) {
+    // Number(null) and Number("") are 0; a missing value is not a real zero.
+    if (value === null || value === undefined || value === "") return null;
     const n = Number(value);
     return Number.isFinite(n) ? n : null;
+  }
+
+  function serverOrigin(server) {
+    if (typeof server !== "string") return null;
+    const match = /^(https?:\/\/[^/]+)/i.exec(server.trim());
+    return match ? match[1] : null;
   }
 
   function readNowMs() {
@@ -207,10 +217,10 @@
     if (value.type === "oauth" && typeof value.access === "string" && value.access.trim()) {
       const metadata = value.metadata && typeof value.metadata === "object" ? value.metadata : {};
       const orgId = typeof metadata.orgID === "string" && metadata.orgID.trim() ? metadata.orgID.trim() : null;
-      return { kind: "oauth", token: value.access.trim(), orgId };
+      return { kind: "oauth", token: value.access.trim(), orgId, server: serverOrigin(metadata.server) };
     }
     if (typeof value.key === "string" && value.key.trim()) {
-      return { kind: "apiKey", token: value.key.trim(), orgId: null };
+      return { kind: "apiKey", token: value.key.trim(), orgId: null, server: null };
     }
     return null;
   }
@@ -224,22 +234,35 @@
     }
   }
 
-  function loadDbCredential(ctx) {
-    const result = queryRows(ctx, CREDENTIAL_SQL);
-    if (!result.ok) return null;
-    for (let i = 0; i < result.rows.length; i += 1) {
-      const row = result.rows[i];
-      if (!row || typeof row !== "object") continue;
-      const credential = credentialFromValue(row.value);
-      if (credential) return credential;
+  // Every credential worth trying, legacy key first. A rejected old key must
+  // not stop the newer 2.x sign-in from being tried.
+  function loadCredentials(ctx) {
+    const credentials = [];
+    const legacyKey = loadAuthKey(ctx);
+    if (legacyKey) {
+      credentials.push({ kind: "apiKey", token: legacyKey, orgId: null, server: null });
     }
-    return null;
+    const result = queryRows(ctx, CREDENTIAL_SQL);
+    if (result.ok) {
+      for (let i = 0; i < result.rows.length; i += 1) {
+        const row = result.rows[i];
+        if (!row || typeof row !== "object") continue;
+        const credential = credentialFromValue(row.value);
+        if (!credential) continue;
+        const duplicate = credentials.some(
+          (existing) =>
+            existing.kind === credential.kind &&
+            existing.token === credential.token &&
+            existing.server === credential.server,
+        );
+        if (!duplicate) credentials.push(credential);
+      }
+    }
+    return credentials;
   }
 
-  function loadCredential(ctx) {
-    const legacyKey = loadAuthKey(ctx);
-    if (legacyKey) return { kind: "apiKey", token: legacyKey, orgId: null };
-    return loadDbCredential(ctx);
+  function apiUrl(credential, path) {
+    return (credential.server || DEFAULT_API_ORIGIN) + path;
   }
 
   function apiHeaders(credential, orgHeader) {
@@ -300,7 +323,7 @@
     try {
       const result = ctx.util.requestJson({
         method: "GET",
-        url: GO_STATUS_URL,
+        url: apiUrl(credential, GO_STATUS_PATH),
         headers: apiHeaders(credential, "x-org-id"),
         timeoutMs: 10000,
       });
@@ -314,14 +337,15 @@
     return "Go";
   }
 
-  // Returns { ok: true, result } on account-truth usage, { ok: false } when the
-  // caller may fall back to local history, or throws for definite user errors.
+  // Returns { ok: true, result } on account-truth usage, or { ok: false } with
+  // auth/entitlement flags for definite user errors and a plain reason when the
+  // caller may fall back to local history.
   function probeApi(ctx, credential) {
     let result;
     try {
       result = ctx.util.requestJson({
         method: "GET",
-        url: USAGE_URL,
+        url: apiUrl(credential, USAGE_PATH),
         headers: apiHeaders(credential, "x-opencode-org-id"),
         timeoutMs: 15000,
       });
@@ -332,12 +356,23 @@
 
     const status = result.resp.status;
     if (status === 403 && errorType(result.json) === "EntitlementError") {
-      throw "No OpenCode Go subscription on this account.";
+      return {
+        ok: false,
+        entitlement: true,
+        reason: "No OpenCode Go subscription on this account.",
+      };
     }
-    if (ctx.util.isAuthStatus(status)) {
-      throw credential.kind === "oauth"
-        ? "OpenCode sign-in expired. Run `opencode auth login` again."
-        : "OpenCode Go API key invalid or expired.";
+    // Only 401 is a rejected credential. A plain 403 can be a firewall or
+    // proxy block, so report it as an HTTP failure instead of a bad sign-in.
+    if (status === 401) {
+      return {
+        ok: false,
+        auth: true,
+        reason:
+          credential.kind === "oauth"
+            ? "OpenCode sign-in expired. Run `opencode auth login` again."
+            : "OpenCode Go API key invalid or expired.",
+      };
     }
     if (status < 200 || status >= 300) {
       ctx.host.log.warn("usage request returned HTTP " + status);
@@ -433,24 +468,28 @@
   }
 
   function probe(ctx) {
-    const credential = loadCredential(ctx);
+    const credentials = loadCredentials(ctx);
     let apiFailure = null;
-    if (credential) {
-      const api = probeApi(ctx, credential);
+    for (let i = 0; i < credentials.length; i += 1) {
+      const api = probeApi(ctx, credentials[i]);
       if (api.ok) return api.result;
-      apiFailure = api.reason;
+      apiFailure = api;
     }
 
     // Fallback: estimate from local history (OpenCode 1.x `message` table).
     const history = hasHistory(ctx);
-    const detected = !!credential || (history.ok && history.present);
+    const detected = credentials.length > 0 || (history.ok && history.present);
 
     if (!detected) {
       throw "OpenCode Go not detected. Log in with `opencode auth login` or use OpenCode Go locally first.";
     }
 
+    if (apiFailure && (apiFailure.auth || apiFailure.entitlement)) {
+      throw apiFailure.reason;
+    }
+
     if (apiFailure && !(history.ok && history.present)) {
-      throw apiFailure;
+      throw apiFailure.reason;
     }
 
     if (!history.ok) {
